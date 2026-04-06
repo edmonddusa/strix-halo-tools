@@ -6,17 +6,34 @@ IMAGE="docker.io/kyuz0/amd-strix-halo-toolboxes:rocm-7.2"
 DATA_DIR="/var/data"
 DEFAULT_NAME="llama"
 
+BOLD="\033[1m"
+DIM="\033[2m"
+RED="\033[31m"
+GREEN="\033[32m"
+YELLOW="\033[33m"
+CYAN="\033[36m"
+RESET="\033[0m"
+
+info()    { echo -e "${CYAN}=>${RESET} $*"; }
+success() { echo -e "${GREEN}✔${RESET} $*"; }
+warn()    { echo -e "${YELLOW}!${RESET} $*"; }
+error()   { echo -e "${RED}✖${RESET} $*"; }
+
 usage() {
-  echo "llama CLI"
+  echo -e "${BOLD}Usage:${RESET} llama <command> [name]"
   echo ""
-  echo "Usage:"
-  echo "  llama status"
-  echo "  llama create [name]"
-  echo "  llama enter [name]"
-  echo "  llama delete [name]"
-  echo "  llama logs [name]"
-  echo "  llama restart [name]"
+  echo -e "  ${CYAN}status${RESET}                     List all containers and their state"
   echo ""
+  echo -e "  ${CYAN}create${RESET}  [name]             Create and start a container ${DIM}(default: llama)${RESET}"
+  echo -e "  ${CYAN}start${RESET}   [name]             Start a stopped container"
+  echo -e "  ${CYAN}stop${RESET}    [name]             Stop a running container"
+  echo -e "  ${CYAN}restart${RESET} [name]             Restart the container"
+  echo -e "  ${CYAN}enter${RESET}   [name]             Open a shell inside the container"
+  echo -e "  ${CYAN}delete${RESET}  [name]             Force-remove the container"
+  echo ""
+  echo -e "  ${CYAN}logs${RESET}    [name]             Follow container logs"
+  echo ""
+  echo -e "  ${CYAN}help${RESET}                       Show this help message"
 }
 
 name() {
@@ -31,11 +48,11 @@ create() {
   NAME=$(name "$1")
 
   if podman container exists "$NAME"; then
-    echo "Container already exists: $NAME"
+    error "Container already exists: ${BOLD}$NAME${RESET}"
     exit 1
   fi
 
-  echo "Creating container: $NAME"
+  info "Creating container: ${BOLD}$NAME${RESET}"
 
   podman run -d \
     --name "$NAME" \
@@ -53,18 +70,26 @@ create() {
       --port 8080 \
       --models-max 1 \
       --parallel 1
+
+  success "Container ${BOLD}$NAME${RESET} created"
 }
 
 enter() {
   NAME=$(name "$1")
-  podman start "$NAME" >/dev/null || true
+  if [ "$(podman inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null)" = "true" ]; then
+    warn "Container ${BOLD}$NAME${RESET} is already running"
+  else
+    info "Container ${BOLD}$NAME${RESET} is not running, starting..."
+    podman start "$NAME" >/dev/null
+  fi
   podman exec -it "$NAME" bash
 }
 
 delete() {
   NAME=$(name "$1")
-  echo "Removing container: $NAME"
+  info "Removing container: ${BOLD}$NAME${RESET}"
   podman rm -f "$NAME"
+  success "Container ${BOLD}$NAME${RESET} removed"
 }
 
 logs() {
@@ -72,9 +97,25 @@ logs() {
   podman logs -f "$NAME"
 }
 
+start() {
+  NAME=$(name "$1")
+  info "Starting container: ${BOLD}$NAME${RESET}"
+  podman start "$NAME"
+  success "Container ${BOLD}$NAME${RESET} started"
+}
+
+stop() {
+  NAME=$(name "$1")
+  info "Stopping container: ${BOLD}$NAME${RESET}"
+  podman stop "$NAME"
+  success "Container ${BOLD}$NAME${RESET} stopped"
+}
+
 restart() {
   NAME=$(name "$1")
+  info "Restarting container: ${BOLD}$NAME${RESET}"
   podman restart "$NAME"
+  success "Container ${BOLD}$NAME${RESET} restarted"
 }
 
 case "$1" in
@@ -83,7 +124,10 @@ case "$1" in
   enter) enter "$2" ;;
   delete) delete "$2" ;;
   logs) logs "$2" ;;
+  start) start "$2" ;;
+  stop) stop "$2" ;;
   restart) restart "$2" ;;
-  help|"") usage ;;
-  *) echo "Unknown command: $1"; usage ;;
+  help) usage ;;
+  "") status; echo ""; usage ;;
+  *) error "Unknown command: $1"; echo ""; usage ;;
 esac
