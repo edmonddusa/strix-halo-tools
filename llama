@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+
+set -e
+
+IMAGE="docker.io/kyuz0/amd-strix-halo-toolboxes:rocm-7.2"
+DATA_DIR="/var/data"
+DEFAULT_NAME="llama"
+
+usage() {
+  echo "llama CLI"
+  echo ""
+  echo "Usage:"
+  echo "  llama status"
+  echo "  llama create [name]"
+  echo "  llama enter [name]"
+  echo "  llama delete [name]"
+  echo "  llama logs [name]"
+  echo "  llama restart [name]"
+  echo ""
+}
+
+name() {
+  echo "${1:-$DEFAULT_NAME}"
+}
+
+status() {
+  podman ps -a --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
+}
+
+create() {
+  NAME=$(name "$1")
+
+  if podman container exists "$NAME"; then
+    echo "Container already exists: $NAME"
+    exit 1
+  fi
+
+  echo "Creating container: $NAME"
+
+  podman run -d \
+    --name "$NAME" \
+    --restart unless-stopped \
+    -p 8080:8080 \
+    -v ${DATA_DIR}:/var/data:Z \
+    --device /dev/dri \
+    --device /dev/kfd \
+    --group-add keep-groups \
+    --security-opt label=disable \
+    "$IMAGE" \
+    llama-server \
+      --models-preset /var/data/models/models.ini \
+      --host 0.0.0.0 \
+      --port 8080 \
+      --models-max 1 \
+      --parallel 1
+}
+
+enter() {
+  NAME=$(name "$1")
+  podman start "$NAME" >/dev/null || true
+  podman exec -it "$NAME" bash
+}
+
+delete() {
+  NAME=$(name "$1")
+  echo "Removing container: $NAME"
+  podman rm -f "$NAME"
+}
+
+logs() {
+  NAME=$(name "$1")
+  podman logs -f "$NAME"
+}
+
+restart() {
+  NAME=$(name "$1")
+  podman restart "$NAME"
+}
+
+case "$1" in
+  status) status ;;
+  create) create "$2" ;;
+  enter) enter "$2" ;;
+  delete) delete "$2" ;;
+  logs) logs "$2" ;;
+  restart) restart "$2" ;;
+  help|"") usage ;;
+  *) echo "Unknown command: $1"; usage ;;
+esac
