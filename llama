@@ -42,10 +42,14 @@ name() {
 
 status() {
   podman ps -a --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
+  echo ""
+  tuned-adm active
 }
 
 create() {
   NAME=$(name "$1")
+
+  podman network create llama-net 2>/dev/null || true
 
   if podman container exists "$NAME"; then
     error "Container already exists: ${BOLD}$NAME${RESET}"
@@ -57,6 +61,7 @@ create() {
   podman run -d \
     --name "$NAME" \
     --restart unless-stopped \
+    --network llama-net \
     -p 8080:8080 \
     -v ${DATA_DIR}:/var/data:Z \
     --device /dev/dri \
@@ -72,6 +77,21 @@ create() {
       --parallel 1
 
   success "Container ${BOLD}$NAME${RESET} created"
+
+  info "Creating container: ${BOLD}llama-nginx${RESET}"
+
+  podman run -d \
+    --name llama-nginx \
+    --network llama-net \
+    -p 80:80 \
+    -p 443:443 \
+    -v /var/data/nginx/conf.d:/etc/nginx/conf.d:Z \
+    -v /var/data/letsencrypt:/etc/letsencrypt:Z \
+    -v /var/data/nginx/logs:/var/log/nginx:Z \
+    docker.io/library/nginx:stable
+
+  success "Container ${BOLD}llama-nginx${RESET} created"
+  sudo tuned-adm profile accelerator-performance
 }
 
 enter() {
@@ -90,11 +110,17 @@ delete() {
   info "Removing container: ${BOLD}$NAME${RESET}"
   podman rm -f "$NAME"
   success "Container ${BOLD}$NAME${RESET} removed"
+  info "Removing container: ${BOLD}llama-nginx${RESET}"
+  podman rm -f llama-nginx
+  success "Container ${BOLD}llama-nginx${RESET} removed"
 }
 
 logs() {
   NAME=$(name "$1")
-  podman logs -f "$NAME"
+  podman logs -f --names "$NAME" &
+  podman logs -f --names llama-nginx &
+  trap 'kill %1 %2' INT TERM
+  wait
 }
 
 start() {
@@ -102,6 +128,10 @@ start() {
   info "Starting container: ${BOLD}$NAME${RESET}"
   podman start "$NAME"
   success "Container ${BOLD}$NAME${RESET} started"
+  info "Starting container: ${BOLD}llama-nginx${RESET}"
+  podman start llama-nginx
+  success "Container ${BOLD}llama-nginx${RESET} started"
+  sudo tuned-adm profile accelerator-performance
 }
 
 stop() {
@@ -109,6 +139,10 @@ stop() {
   info "Stopping container: ${BOLD}$NAME${RESET}"
   podman stop "$NAME"
   success "Container ${BOLD}$NAME${RESET} stopped"
+  info "Stopping container: ${BOLD}llama-nginx${RESET}"
+  podman stop llama-nginx
+  success "Container ${BOLD}llama-nginx${RESET} stopped"
+  sudo tuned-adm profile balanced
 }
 
 restart() {
@@ -116,6 +150,7 @@ restart() {
   info "Restarting container: ${BOLD}$NAME${RESET}"
   podman restart "$NAME"
   success "Container ${BOLD}$NAME${RESET} restarted"
+  sudo tuned-adm profile accelerator-performance
 }
 
 case "$1" in
