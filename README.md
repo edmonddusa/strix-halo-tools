@@ -46,7 +46,7 @@ The LLM container uses the prebuilt Strix Halo images from
 ## Installation
 
 ```bash
-git clone https://github.com/<your-user>/strix-halo-tools.git
+git clone https://github.com/edmonddusa/strix-halo-tools.git
 cd strix-halo-tools
 chmod +x llama retune game-mode
 
