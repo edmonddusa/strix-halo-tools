@@ -2,9 +2,16 @@
 
 set -e
 
-IMAGE="docker.io/kyuz0/amd-strix-halo-toolboxes:rocm-7.2"
-DATA_DIR="/var/data"
+# Settings (override with environment variables)
+IMAGE="${LLAMA_IMAGE:-docker.io/kyuz0/amd-strix-halo-toolboxes:rocm-7.2}"
+NGINX_IMAGE="${LLAMA_NGINX_IMAGE:-docker.io/library/nginx:stable}"
+DATA_DIR="${LLAMA_DATA_DIR:-/var/data}"
+# Address the llama-server port (8080) is published on. Default: localhost only,
+# so outside traffic has to go through nginx. Set to 0.0.0.0 to expose it.
+API_BIND="${LLAMA_API_BIND:-127.0.0.1}"
 DEFAULT_NAME="llama"
+NGINX_NAME="llama-nginx"
+NETWORK="llama-net"
 
 BOLD="\033[1m"
 DIM="\033[2m"
@@ -40,30 +47,49 @@ name() {
   echo "${1:-$DEFAULT_NAME}"
 }
 
+have_cmd() {
+  command -v "$1" >/dev/null 2>&1
+}
+
+# Switch the tuned profile; never fatal (tuned may be missing or sudo declined)
+tuned_profile() {
+  if ! have_cmd tuned-adm; then
+    warn "tuned-adm not found, skipping power profile ${BOLD}$1${RESET}"
+    return 0
+  fi
+  if sudo tuned-adm profile "$1"; then
+    success "Power profile set to ${BOLD}$1${RESET}"
+  else
+    warn "Could not set power profile ${BOLD}$1${RESET}"
+  fi
+}
+
 status() {
   podman ps -a --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
   echo ""
-  tuned-adm active
+  if have_cmd tuned-adm; then
+    tuned-adm active || true
+  fi
 }
 
 create() {
   NAME=$(name "$1")
-
-  podman network create llama-net 2>/dev/null || true
 
   if podman container exists "$NAME"; then
     error "Container already exists: ${BOLD}$NAME${RESET}"
     exit 1
   fi
 
+  podman network exists "$NETWORK" || podman network create "$NETWORK" >/dev/null
+
   info "Creating container: ${BOLD}$NAME${RESET}"
 
   podman run -d \
     --name "$NAME" \
     --restart unless-stopped \
-    --network llama-net \
-    -p 8080:8080 \
-    -v ${DATA_DIR}:/var/data:Z \
+    --network "$NETWORK" \
+    -p "${API_BIND}:8080:8080" \
+    -v "${DATA_DIR}:/var/data:Z" \
     --device /dev/dri \
     --device /dev/kfd \
     --group-add keep-groups \
@@ -78,20 +104,28 @@ create() {
 
   success "Container ${BOLD}$NAME${RESET} created"
 
-  info "Creating container: ${BOLD}llama-nginx${RESET}"
+  if podman container exists "$NGINX_NAME"; then
+    warn "Container ${BOLD}$NGINX_NAME${RESET} already exists, starting it"
+    podman start "$NGINX_NAME" >/dev/null
+  else
+    info "Creating container: ${BOLD}$NGINX_NAME${RESET}"
+    mkdir -p "${DATA_DIR}/nginx/conf.d" "${DATA_DIR}/nginx/logs" "${DATA_DIR}/letsencrypt"
 
-  podman run -d \
-    --name llama-nginx \
-    --network llama-net \
-    -p 80:80 \
-    -p 443:443 \
-    -v /var/data/nginx/conf.d:/etc/nginx/conf.d:Z \
-    -v /var/data/letsencrypt:/etc/letsencrypt:Z \
-    -v /var/data/nginx/logs:/var/log/nginx:Z \
-    docker.io/library/nginx:stable
+    podman run -d \
+      --name "$NGINX_NAME" \
+      --restart unless-stopped \
+      --network "$NETWORK" \
+      -p 80:80 \
+      -p 443:443 \
+      -v "${DATA_DIR}/nginx/conf.d:/etc/nginx/conf.d:Z" \
+      -v "${DATA_DIR}/letsencrypt:/etc/letsencrypt:Z" \
+      -v "${DATA_DIR}/nginx/logs:/var/log/nginx:Z" \
+      "$NGINX_IMAGE"
 
-  success "Container ${BOLD}llama-nginx${RESET} created"
-  sudo tuned-adm profile accelerator-performance
+    success "Container ${BOLD}$NGINX_NAME${RESET} created"
+  fi
+
+  tuned_profile accelerator-performance
 }
 
 enter() {
@@ -107,50 +141,58 @@ enter() {
 
 delete() {
   NAME=$(name "$1")
-  info "Removing container: ${BOLD}$NAME${RESET}"
-  podman rm -f "$NAME"
-  success "Container ${BOLD}$NAME${RESET} removed"
-  info "Removing container: ${BOLD}llama-nginx${RESET}"
-  podman rm -f llama-nginx
-  success "Container ${BOLD}llama-nginx${RESET} removed"
+  local c
+  for c in "$NAME" "$NGINX_NAME"; do
+    if podman container exists "$c"; then
+      info "Removing container: ${BOLD}$c${RESET}"
+      podman rm -f "$c" >/dev/null
+      success "Container ${BOLD}$c${RESET} removed"
+    else
+      warn "Container not found: ${BOLD}$c${RESET}"
+    fi
+  done
 }
 
 logs() {
   NAME=$(name "$1")
   podman logs -f --names "$NAME" &
-  podman logs -f --names llama-nginx &
-  trap 'kill %1 %2' INT TERM
+  podman logs -f --names "$NGINX_NAME" &
+  trap 'kill %1 %2 2>/dev/null' INT TERM
   wait
 }
 
 start() {
   NAME=$(name "$1")
-  info "Starting container: ${BOLD}$NAME${RESET}"
-  podman start "$NAME"
-  success "Container ${BOLD}$NAME${RESET} started"
-  info "Starting container: ${BOLD}llama-nginx${RESET}"
-  podman start llama-nginx
-  success "Container ${BOLD}llama-nginx${RESET} started"
-  sudo tuned-adm profile accelerator-performance
+  local c
+  for c in "$NAME" "$NGINX_NAME"; do
+    info "Starting container: ${BOLD}$c${RESET}"
+    podman start "$c" >/dev/null
+    success "Container ${BOLD}$c${RESET} started"
+  done
+  tuned_profile accelerator-performance
 }
 
 stop() {
   NAME=$(name "$1")
-  info "Stopping container: ${BOLD}$NAME${RESET}"
-  podman stop "$NAME"
-  success "Container ${BOLD}$NAME${RESET} stopped"
-  info "Stopping container: ${BOLD}llama-nginx${RESET}"
-  podman stop llama-nginx
-  success "Container ${BOLD}llama-nginx${RESET} stopped"
-  sudo tuned-adm profile balanced
+  local c
+  for c in "$NAME" "$NGINX_NAME"; do
+    info "Stopping container: ${BOLD}$c${RESET}"
+    podman stop "$c" >/dev/null
+    success "Container ${BOLD}$c${RESET} stopped"
+  done
+  tuned_profile balanced
 }
 
 restart() {
   NAME=$(name "$1")
-  info "Restarting container: ${BOLD}$NAME${RESET}"
-  podman restart "$NAME"
-  success "Container ${BOLD}$NAME${RESET} restarted"
-  sudo tuned-adm profile accelerator-performance
+  local c
+  # model server first: nginx resolves it by name on startup
+  for c in "$NAME" "$NGINX_NAME"; do
+    info "Restarting container: ${BOLD}$c${RESET}"
+    podman restart "$c" >/dev/null
+    success "Container ${BOLD}$c${RESET} restarted"
+  done
+  tuned_profile accelerator-performance
 }
 
 case "$1" in

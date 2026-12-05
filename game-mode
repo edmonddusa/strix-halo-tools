@@ -13,6 +13,22 @@ have_cmd() {
   command -v "$1" >/dev/null 2>&1
 }
 
+# The llama containers are rootless, i.e. owned by the user who created them.
+# When this script runs via sudo, run podman as that user so it sees them.
+# Set CONTAINER_USER to override.
+CONTAINER_USER="${CONTAINER_USER:-${SUDO_USER:-}}"
+
+upodman() {
+  if [[ "${EUID}" -eq 0 && -n "${CONTAINER_USER}" && "${CONTAINER_USER}" != "root" ]]; then
+    local uid home
+    uid="$(id -u "${CONTAINER_USER}")"
+    home="$(getent passwd "${CONTAINER_USER}" | cut -d: -f6)"
+    (cd / && sudo -u "${CONTAINER_USER}" env HOME="${home}" XDG_RUNTIME_DIR="/run/user/${uid}" podman "$@")
+  else
+    podman "$@"
+  fi
+}
+
 need_root() {
   if [[ "${EUID}" -ne 0 ]]; then
     echo "This action requires sudo/root"
@@ -27,8 +43,11 @@ gpu_exists() {
 set_gpu_mode() {
   local mode="$1"
   if gpu_exists; then
-    echo "$mode" > "${GPU_PERF_FILE}"
-    echo "GPU performance level set to: $(cat "${GPU_PERF_FILE}")"
+    if echo "$mode" > "${GPU_PERF_FILE}" 2>/dev/null; then
+      echo "GPU performance level set to: $(cat "${GPU_PERF_FILE}")"
+    else
+      echo "Could not set GPU performance level to: $mode"
+    fi
   else
     echo "GPU control file not found: ${GPU_PERF_FILE}"
   fi
@@ -55,16 +74,30 @@ show_gpu_status() {
   fi
 }
 
+# Set the first governor (in order of preference) that the CPU driver supports.
+# amd-pstate in active mode (the default on Strix Halo) only offers
+# "performance" and "powersave", so e.g. "schedutil" is not always available.
 set_cpu_governor() {
-  local gov="$1"
+  local avail_file="/sys/devices/system/cpu/cpu0/cpufreq/scaling_available_governors"
+  local avail gov f
 
-  if have_cmd cpupower; then
-    cpupower frequency-set -g "$gov" >/dev/null
-    echo "CPU governor set to: $gov"
+  if [[ ! -r "$avail_file" ]]; then
+    echo "CPU governor control unavailable, skipping"
     return 0
   fi
+  avail=" $(cat "$avail_file") "
 
-  echo "cpupower not found, skipping CPU governor change"
+  for gov in "$@"; do
+    if [[ "$avail" == *" $gov "* ]]; then
+      for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+        echo "$gov" > "$f" 2>/dev/null || true
+      done
+      echo "CPU governor set to: $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor)"
+      return 0
+    fi
+  done
+
+  echo "None of the governors '$*' are available (have:${avail% }), skipping"
   return 0
 }
 
@@ -108,9 +141,9 @@ stop_containers() {
 
   local c
   for c in "${CONTAINERS[@]}"; do
-    if podman container exists "$c"; then
-      if podman ps --format '{{.Names}}' | grep -Fxq "$c"; then
-        podman stop "$c" >/dev/null || true
+    if upodman container exists "$c"; then
+      if upodman ps --format '{{.Names}}' | grep -Fxq "$c"; then
+        upodman stop "$c" >/dev/null || true
         echo "Stopped container: $c"
       else
         echo "Container already stopped: $c"
@@ -129,8 +162,8 @@ start_containers() {
 
   local c
   for c in "${CONTAINERS[@]}"; do
-    if podman container exists "$c"; then
-      podman start "$c" >/dev/null || true
+    if upodman container exists "$c"; then
+      upodman start "$c" >/dev/null || true
       echo "Started container: $c"
     else
       echo "Container not found: $c"
@@ -145,7 +178,7 @@ status() {
   show_tuned_status
   echo "Containers:"
   if have_cmd podman; then
-    podman ps -a --format 'table {{.Names}}\t{{.Status}}' | awk 'NR==1 || /llama|llama-nginx/'
+    upodman ps -a --format 'table {{.Names}}\t{{.Status}}' | awk 'NR==1 || /llama|llama-nginx/'
   else
     echo "podman: unavailable"
   fi
@@ -166,7 +199,7 @@ game_off() {
   need_root
   echo "Disabling gaming mode"
   set_gpu_mode auto
-  set_cpu_governor schedutil
+  set_cpu_governor schedutil powersave
   set_tuned_profile balanced
   start_containers
   echo

@@ -7,7 +7,7 @@ PROFILE="$2"
 
 function require_root() {
   if [[ $EUID -ne 0 ]]; then
-    echo "⚠️  This action requires sudo/root"
+    echo "⚠️  This action requires sudo/root (try: sudo $(basename "$0") $CMD $PROFILE)"
     exit 1
   fi
 }
@@ -25,19 +25,19 @@ function list_profiles() {
 function set_profile() {
   if [[ -z "$PROFILE" ]]; then
     echo "❌ No profile specified"
-    echo "Usage: $0 set <profile>"
+    echo "Usage: $(basename "$0") set <profile>"
     exit 1
   fi
 
   require_root
   echo "⚙️  Setting tuned profile to: $PROFILE"
-  sudo tuned-adm profile "$PROFILE"
+  tuned-adm profile "$PROFILE"
   echo "✅ Done"
   tuned-adm active
 }
 
 function help() {
-  echo "Usage: $0 <command>"
+  echo "Usage: $(basename "$0") <command>"
   echo ""
   echo "Commands:"
   echo "  status        Show active profile"
